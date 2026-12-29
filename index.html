@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
 <title>กล้องสำหรับคนไข้</title>
-<meta name="claude:search" content="A phone camera app in Thai that files photos into named folders. The person adds names, takes photos, selects them to share or delete, and can let on-device face matching pick the folder. White, with one orange shutter button and a 3D film camera on the opening screen.">
+<meta name="claude:search" content="A phone camera app in Thai that records short video clips and files photos into named folders. The person adds names, takes photos, selects them to share or delete, and can let on-device face matching pick the folder. White, with one orange shutter button and a 3D film camera on the opening screen.">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai+Looped:wght@400;500;600&display=swap">
@@ -45,6 +45,12 @@ header{position:sticky;top:0;z-index:2;background:#fff;padding:calc(18px + env(s
 .cell small{position:absolute;left:6px;bottom:6px;background:#fff;color:var(--ink);padding:0 7px;border-radius:3px;font-size:12px}
 .cell .sent{left:auto;right:6px;background:var(--green);color:#fff}
 #list .bin span:first-child{color:var(--soft);font-size:17px}
+.cell .play{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px;border-radius:50%;background:#000a;color:#fff;font-size:20px;padding:0 0 0 4px}
+#shot{order:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#shot.rec{border-radius:50%;background:#fff;box-shadow:0 0 0 2px #fff}
+#shot.rec::after{content:"";width:28px;height:28px;border-radius:5px;background:var(--orange)}
+#player{width:92vw;max-width:520px;padding:10px;text-align:right}
+#player video{width:100%;max-height:70vh;background:#000;display:block}
 #empty{padding:28px 20px;color:var(--soft);font-size:17px;max-width:22em}
 footer{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);padding:12px 16px calc(12px + env(safe-area-inset-bottom));display:flex;align-items:center;min-height:100px}
 #send,#move,#add{flex:1;order:1}
@@ -87,10 +93,11 @@ dialog::backdrop{background:#0007}
 <div id="cam"><video autoplay playsinline muted></video><p id="msg"></p><div><button id="close">เสร็จ</button><button id="shot" aria-label="ถ่าย"></button><span id="taken">0 รูป</span></div></div>
 <input type="file" id="file" accept="image/*" capture="environment" hidden>
 <input type="file" id="gallery" accept="image/*" multiple hidden>
+<dialog id="player"><video controls playsinline></video><button id="pclose">ปิด</button></dialog>
 <dialog id="dlg"><b>ย้ายไปหมวดของใคร</b><div id="names"></div><button id="cancel">ยกเลิก</button></dialog>
 <script>
 const $=id=>document.getElementById(id), video=document.querySelector('video');
-const BIN='\u0000bin', DAY=864e5; // ถังพัก: เก็บ 24 ชม.
+const BIN='\u0000bin', VID='\u0000vid', MAXSEC=30, MAXSHARE=45e6, DAY=864e5; // ถังพัก: เก็บ 24 ชม.
 let db, all=[], trash=[], names=[], who=null, photos=[], picked=new Set(), stream, taken=0, urls=[], people=[], auto=false, session=0;
 // กล่องข้อความของแอปเอง
 function ask(text,{input=false,cancel=false}={}){
@@ -123,66 +130,119 @@ function render(){
   $('grid').replaceChildren(...photos.slice().reverse().map(p=>{
     const d=document.createElement('div'),i=new Image();
     d.className='cell'+(picked.has(p.id)?' on':'');
-    i.src=URL.createObjectURL(p.blob);urls.push(i.src);
-    d.append(i);
+    if(p.poster||!p.video)i.src=URL.createObjectURL(p.poster||p.blob);
+    urls.push(i.src);d.append(i);
+    if(p.video){
+      const b=document.createElement('button');b.className='play';b.textContent='▶';b.setAttribute('aria-label',`เล่นวิดีโอ ${p.secs} วินาที`);
+      b.onclick=e=>{e.stopPropagation();const v=$('player').querySelector('video');v.src=URL.createObjectURL(p.blob);$('player').showModal();v.play().catch(()=>{})};
+      d.append(b);
+      if(who!==BIN){const t=document.createElement('small');t.textContent=p.secs+' วิ';d.append(t)}
+    }
     if(p.sent){const t=document.createElement('small');t.className='sent';t.textContent='ส่งแล้ว';d.append(t)}
-    if(who===BIN){const t=document.createElement('small');t.textContent=p.who||'รอเลือกชื่อ';d.append(t)}
+    if(who===BIN){const t=document.createElement('small');t.textContent=p.video?'วิดีโอ':p.who||'รอเลือกชื่อ';d.append(t)}
     else if(p.guess){const t=document.createElement('small');t.textContent='แอปเดา';d.append(t)}
     d.onclick=()=>{picked.has(p.id)?picked.delete(p.id):picked.add(p.id);d.classList.toggle('on');labels()};
     return d;
   }));
   const home=who===null;
   const waiting=all.some(p=>p.who==='');
-  $('list').replaceChildren(...(home?[...(waiting?['']:[]),...names]:[]).map(n=>{
+  $('list').replaceChildren(...(home?[...(waiting?['']:[]),...names,VID]:[]).map(n=>{
     const b=document.createElement('button'),a=document.createElement('span'),c=document.createElement('span');
-    a.textContent=n||'รอเลือกชื่อ';if(!n)b.className='wait';const mine=all.filter(p=>p.who===n),pile=document.createElement('div');
-    pile.className='pile';mine.slice(-3).forEach(p=>{const i=new Image();i.alt='';i.src=URL.createObjectURL(p.blob);urls.push(i.src);pile.append(i)});
-    c.textContent=mine.length?mine.length+' รูป':'ยังไม่ถ่าย';b.append(a,pile,c);
+    a.textContent=n===VID?'วิดีโอ':n||'รอเลือกชื่อ';if(!n)b.className='wait';const mine=all.filter(p=>p.who===n),pile=document.createElement('div');
+    pile.className='pile';mine.slice(-3).forEach(p=>{const i=new Image();i.alt='';i.src=URL.createObjectURL(p.poster||p.blob);urls.push(i.src);pile.append(i)});
+    c.textContent=mine.length?mine.length+(n===VID?' คลิป':' รูป'):'ยังไม่ถ่าย';b.append(a,pile,c);
     b.onclick=()=>{who=n;picked.clear();load()};
     return b;
   }));
   $('logo').hidden=!home;
   if(home&&trash.length){
     const b=document.createElement('button'),a=document.createElement('span'),c=document.createElement('span');
-    b.className='bin';a.textContent='ถังพัก (ลบถาวรใน 24 ชม.)';c.textContent=trash.length+' รูป';b.append(a,c);
+    b.className='bin';a.textContent='ถังพัก (ลบถาวรใน 24 ชม.)';c.textContent=trash.length+' รายการ';b.append(a,c);
     b.onclick=()=>{who=BIN;picked.clear();load()};$('list').append(b);
   }
   $('back').hidden=$('all').hidden=$('move').hidden=home;
-  $('open').hidden=$('send').hidden=$('face').hidden=!who||who===BIN;
+  $('open').hidden=$('send').hidden=!who||who===BIN;
+  $('face').hidden=!who||who===BIN||who===VID;
+  if(who===VID)$('move').hidden=true;
+  $('open').setAttribute('aria-label',who===VID?'ถ่ายวิดีโอ':'ถ่ายรูป');
   $('move').textContent=who===BIN?'กู้คืน':'ย้าย';
   $('add').hidden=$('auto').hidden=!home;
   const known=people.find(p=>p.name===who)?.faces?.length||0;
   $('facen').textContent=known?`จำหน้าไว้ ${known} รูป`:'ยังไม่ได้จำหน้า';
   $('forget').hidden=!known;
-  $('title').textContent=home?'คนไข้':who===BIN?'ถังพัก':who||'รอเลือกชื่อ';
-  $('sub').textContent=home?new Date().toLocaleDateString('th-TH',{weekday:'long',day:'numeric',month:'long'})+(all.length?` · ${all.length} รูป`:''):`${photos.length} รูป`;
-  $('empty').textContent=who===BIN?'ถังพักว่าง':home?'ยังไม่มีชื่อใคร กด "+ เพิ่มชื่อ" ข้างล่างเพื่อเริ่ม':'ยังไม่มีรูป กดปุ่มกลมสีส้มเพื่อถ่าย';
-  $('empty').hidden=home?names.length>0||waiting:photos.length>0;
+  $('title').textContent=home?'คนไข้':who===BIN?'ถังพัก':who===VID?'วิดีโอ':who||'รอเลือกชื่อ';
+  $('sub').textContent=home?new Date().toLocaleDateString('th-TH',{weekday:'long',day:'numeric',month:'long'})+(stills().length?` · ${stills().length} รูป`:''):`${photos.length} ${unit()}`;
+  $('empty').textContent=who===BIN?'ถังพักว่าง':who===VID?'ยังไม่มีวิดีโอ เปิดกล้องแล้วกดปุ่มกลมค้างไว้เพื่ออัด คลิปละไม่เกิน 30 วินาที':home?'ยังไม่มีชื่อใคร กด "+ เพิ่มชื่อ" ข้างล่างเพื่อเริ่ม':'ยังไม่มีรูป กดปุ่มกลมสีส้มเพื่อถ่าย';
+  $('empty').hidden=home?names.length>0:photos.length>0;
   labels();
 }
+const stills=()=>all.filter(p=>!p.video), unit=()=>who===VID?'คลิป':who===BIN?'รายการ':'รูป';
 function labels(){
   const n=picked.size;
-  $('send').textContent=n?`ส่ง (${Math.min(n,10)})`:'ส่ง';
-  const sent=(who===null?all:photos).filter(p=>p.sent).length;
-  $('del').textContent=who===BIN?(n?`ลบถาวร (${n})`:'ล้างถังพัก'):n?`ลบ (${n})`:sent?`ลบที่ส่งแล้ว (${sent})`:who===null?'ลบรูปทุกคน':photos.length||!who?'ลบทั้งหมด':'ลบชื่อนี้';
+  $('send').textContent=n?`ส่ง (${batch().length})`:'ส่ง';
+  const sent=(who===null?stills():photos).filter(p=>p.sent).length;
+  $('del').textContent=who===BIN?(n?`ลบถาวร (${n})`:'ล้างถังพัก'):n?`ลบ (${n})`:sent?`ลบที่ส่งแล้ว (${sent})`:who===null?'ลบรูปทุกคน':photos.length||!who||who===VID?'ลบทั้งหมด':'ลบชื่อนี้';
   $('all').textContent=n&&n===photos.length?'ยกเลิกเลือก':'เลือกทั้งหมด';
   $('send').disabled=$('move').disabled=$('learn').disabled=!n;
   $('all').disabled=!photos.length;
-  $('del').disabled=who===null&&!all.length||(who===''||who===BIN)&&!photos.length;
+  $('del').disabled=who===null&&!stills().length||(who===''||who===BIN||who===VID)&&!photos.length;
 }
 $('all').onclick=()=>{picked=picked.size===photos.length?new Set():new Set(photos.map(p=>p.id));render()};
+// ---- วิดีโอ: กดค้างเพื่ออัด ปล่อยเพื่อหยุด หยุดเองที่ MAXSEC ----
+let rec=null, clips=0;
+const count=()=>{$('taken').textContent=[who===VID?'':taken+' รูป',clips||who===VID?clips+' คลิป':''].filter(Boolean).join(' · ')};
+function startRec(){
+  const type=['video/mp4;codecs=avc1.640028,mp4a.40.2','video/mp4;codecs=avc1.42E01F,mp4a.40.2','video/mp4','video/webm;codecs=vp8,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+  const parts=[],t0=Date.now(),c=document.createElement('canvas'),k=400/Math.max(video.videoWidth,video.videoHeight);
+  c.width=video.videoWidth*k;c.height=video.videoHeight*k;c.getContext('2d').drawImage(video,0,0,c.width,c.height);
+  const m=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:4e6,audioBitsPerSecond:96e3});rec=m;
+  const tick=setInterval(()=>{const n=Math.floor((Date.now()-t0)/1000);$('msg').textContent=`● กำลังถ่าย ${n} / ${MAXSEC} วิ`;if(n>=MAXSEC)stopRec()},200);
+  m.ondataavailable=e=>e.data.size&&parts.push(e.data);
+  m.onstop=async()=>{
+    clearInterval(tick);if(rec===m)rec=null;$('shot').classList.remove('rec');
+    const secs=Math.max(1,Math.round((Date.now()-t0)/1000)),blob=new Blob(parts,{type:type.split(';')[0]});
+    const poster=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.8));
+    if(!blob.size)return alert('คลิปนี้บันทึกไม่ได้ ลองใหม่');
+    try{await req(store('readwrite').add({blob,poster,video:true,secs,who:VID,time:Date.now()}))}
+    catch(e){return alert('บันทึกคลิปไม่สำเร็จ พื้นที่อาจเต็ม')}
+    clips++;count();$('msg').textContent=`✓ เก็บในหน้าวิดีโอ (${secs} วิ)`;
+    if(!stream)load();
+  };
+  m.start(1000);$('shot').classList.add('rec');$('msg').textContent='● กำลังถ่าย';navigator.vibrate?.(40);
+}
+function stopRec(){if(rec&&rec.state!=='inactive')rec.stop()}
+$('pclose').onclick=()=>$('player').close();
+$('player').onclose=()=>{const v=$('player').querySelector('video');v.pause();URL.revokeObjectURL(v.src);v.removeAttribute('src');v.load()};
 async function openCam(a){
-  auto=a;session++;$('msg').textContent=a?'ถ่ายให้เห็นหน้าชัด ๆ':'หมวด: '+who;
+  const vid=who===VID;
+  if(vid&&!window.MediaRecorder)return alert('เบราว์เซอร์นี้ถ่ายวิดีโอไม่ได้ ลองเปิดใน Chrome');
+  auto=a;session++;$('msg').textContent=vid?'กดค้างเพื่ออัด ปล่อยเพื่อหยุด':(a?'ให้เห็นหน้าชัด ๆ':'หมวด: '+who)+' · กดค้าง = วิดีโอ';
   try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
-  }catch(e){return $('file').click()} // เปิดกล้องในแอปไม่ได้ ใช้กล้องของเครื่องแทน
-  video.srcObject=stream;taken=0;$('taken').textContent='0 รูป';$('cam').classList.add('show');
+    const v={facingMode:'environment',width:{ideal:vid?1280:1920},height:{ideal:vid?720:1080}},cam=audio=>navigator.mediaDevices.getUserMedia({video:v,audio});
+    try{stream=await cam(true)}catch(e){stream=await cam(false)} // ไม่ให้ไมค์ก็ยังถ่ายได้ แต่ไม่มีเสียง
+    if(!stream.getAudioTracks().length)$('msg').textContent+=' (วิดีโอจะไม่มีเสียง: ยังไม่ได้อนุญาตไมค์)';
+  }catch(e){return vid?alert('เปิดกล้องไม่ได้ ให้กดอนุญาตกล้องใน Chrome ก่อน'):$('file').click()} // เปิดกล้องในแอปไม่ได้ ใช้กล้องของเครื่องแทน
+  video.srcObject=stream;taken=clips=0;count();$('cam').classList.add('show');
 }
 $('open').onclick=()=>openCam(false);
-function stop(){stream?.getTracks().forEach(t=>t.stop());stream=null;$('cam').classList.remove('show')}
+function stop(){clearTimeout(hold);hold=null;stopRec();stream?.getTracks().forEach(t=>t.stop());stream=null;$('cam').classList.remove('show')}
 $('close').onclick=()=>{stop();load()};
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream){stop();load()}});
-$('shot').onclick=()=>{if(video.videoWidth)save(video,video.videoWidth,video.videoHeight)};
+function snap(){
+  if(!video.videoWidth)return;
+  if(who===VID)return $('msg').textContent='กดค้างไว้เพื่ออัดวิดีโอ';
+  save(video,video.videoWidth,video.videoHeight);
+}
+let hold=null;
+$('shot').onpointerdown=e=>{
+  if(rec||hold||!video.videoWidth)return;
+  $('shot').setPointerCapture(e.pointerId);
+  hold=setTimeout(()=>{hold=null;startRec()},350);
+};
+$('shot').onpointerup=()=>{if(hold){clearTimeout(hold);hold=null;snap()}else stopRec()};
+$('shot').onpointercancel=()=>{clearTimeout(hold);hold=null;stopRec()};
+$('shot').oncontextmenu=e=>e.preventDefault();
+$('shot').onkeydown=e=>{if((e.key==='Enter'||e.key===' ')&&!e.repeat){e.preventDefault();snap()}};
 $('file').onchange=async()=>{
   const f=$('file').files[0];$('file').value='';if(!f)return;
   try{const b=await createImageBitmap(f);save(b,b.width,b.height)}catch(e){alert('เปิดรูปนี้ไม่ได้')}
@@ -195,33 +255,39 @@ function save(src,w,h){
     let id;
     try{id=await req(store('readwrite').add({blob,who:to,time:Date.now()}))}
     catch(e){return alert('บันทึกรูปไม่สำเร็จ พื้นที่อาจเต็ม')}
-    $('taken').textContent=++taken+' รูป';navigator.vibrate?.(40);
+    taken++;count();navigator.vibrate?.(40);
     if(byFace){$('msg').textContent='กำลังดูหน้า…';queue=queue.then(()=>sort(id,c,ses))}
     if(!stream)load();
   },'image/jpeg',.88);
 }
+// Chrome แชร์ได้รอบละ 10 ไฟล์ รวมไม่เกินราว 50 MB
+function batch(){
+  let size=0;const out=[];
+  for(const p of photos){if(!picked.has(p.id))continue;if(out.length===10||out.length&&size+p.blob.size>MAXSHARE)break;size+=p.blob.size;out.push(p)}
+  return out;
+}
 $('send').onclick=async()=>{
-  const chosen=photos.filter(p=>picked.has(p.id)).slice(0,10);
-  const files=chosen.map(p=>new File([p.blob],`patient-${p.id}.jpg`,{type:'image/jpeg'}));
+  const chosen=batch();
+  const files=chosen.map(p=>new File([p.blob],p.video?`video-${p.id}.${p.blob.type.includes('mp4')?'mp4':'webm'}`:`patient-${p.id}.jpg`,{type:p.video?p.blob.type:'image/jpeg'}));
   if(!navigator.canShare?.({files}))return alert('หน้านี้แชร์รูปไม่ได้ ต้องใช้ตัวจริงที่เปิดใน Chrome');
   try{await navigator.share({files})}catch(e){if(e.name!=='AbortError')alert('หน้านี้แชร์รูปไม่ได้ ต้องใช้ตัวจริงที่เปิดใน Chrome');return}
   await change(chosen.map(p=>p.id),p=>{p.sent=Date.now()});
   chosen.forEach(p=>picked.delete(p.id));await load();
-  if(picked.size)alert(`เหลืออีก ${picked.size} รูป กด "ส่ง" อีกรอบ`);
+  if(picked.size)alert(`เหลืออีก ${picked.size} ${unit()} กด "ส่ง" อีกรอบ`);
 };
 $('del').onclick=async()=>{
-  if(who&&who!==BIN&&!photos.length){
+  if(who&&who!==BIN&&who!==VID&&!photos.length){
     if(!await confirm(`ลบชื่อ "${who}" ออกจากรายชื่อ?`))return;
     await req(db.transaction('people','readwrite').objectStore('people').delete(who));
     who=null;return load();
   }
-  const base=who===null?all:photos,sent=base.filter(p=>p.sent),
+  const base=who===null?stills():photos,sent=base.filter(p=>p.sent),
     ids=picked.size?[...picked]:(who!==BIN&&sent.length?sent:base).map(p=>p.id),onlySent=!picked.size&&who!==BIN&&sent.length;
   if(who===BIN){
-    if(!await confirm(`ลบถาวร ${ids.length} รูป? กู้คืนไม่ได้แล้วนะ`))return;
+    if(!await confirm(`ลบถาวร ${ids.length} รายการ? กู้คืนไม่ได้แล้วนะ`))return;
     const s=store('readwrite');await Promise.all(ids.map(id=>req(s.delete(id))));
   }else{
-    if(!await confirm(`ลบ ${ids.length} รูป${onlySent?'ที่ส่งแล้ว':''}${who===null?'ของทุกคน':who?'ของ '+who:'ที่รอเลือกชื่อ'}?\nกู้คืนจากถังพักได้ภายใน 24 ชม.`))return;
+    if(!await confirm(`ลบ ${ids.length} ${unit()}${onlySent?'ที่ส่งแล้ว':''}${who===VID?'':who===null?'ของทุกคน':who?'ของ '+who:'ที่รอเลือกชื่อ'}?\nกู้คืนจากถังพักได้ภายใน 24 ชม.`))return;
     await change(ids,p=>{p.trash=Date.now()});
   }
   picked.clear();load();
@@ -308,7 +374,7 @@ $('forget').onclick=async()=>{
 };
 $('move').onclick=async()=>{
   if(who===BIN){
-    await change([...picked],p=>{delete p.trash;if(!names.includes(p.who)){p.who='';delete p.guess}});
+    await change([...picked],p=>{delete p.trash;if(!p.video&&!names.includes(p.who)){p.who='';delete p.guess}});
     picked.clear();return load();
   }
   $('names').replaceChildren(...names.filter(n=>n!==who).map(n=>{
