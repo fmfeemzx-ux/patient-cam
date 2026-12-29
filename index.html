@@ -46,6 +46,9 @@ header{position:sticky;top:0;z-index:2;background:#fff;padding:calc(18px + env(s
 .cell .sent{left:auto;right:6px;background:var(--green);color:#fff}
 #list .bin span:first-child{color:var(--soft);font-size:17px}
 .cell .play{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px;border-radius:50%;background:#000a;color:#fff;font-size:20px;padding:0 0 0 4px}
+#work{display:block;width:calc(100% - 40px);margin:0 20px 10px;padding:10px 14px;text-align:left;font-size:16px;background:#f3f6f4;border-left:4px solid var(--green);border-radius:0}
+video.flash{animation:flash .18s}
+@keyframes flash{from{opacity:.15}}
 #cam #shot{order:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 #shot.rec{border-radius:50%;background:#fff;box-shadow:0 0 0 2px #fff}
 #shot.rec::after{content:"";width:28px;height:28px;border-radius:5px;background:var(--orange)}
@@ -86,6 +89,7 @@ dialog::backdrop{background:#0007}
 <div id="splash"><img src="camera.png" alt="" width="640" height="640" style="height:auto"><p>สำหรับคนไข้</p></div>
 <header><button id="back" aria-label="กลับ" hidden>‹</button><span class="brand"><img id="logo" src="camera.png" alt=""><b id="title"></b><span id="sub"></span></span><button id="all">เลือกทั้งหมด</button></header>
 <div id="face"><span id="facen"></span><span><button id="forget">ลืมหน้า</button> <button id="learn">จำหน้า</button> <button id="teach">+ ใส่รูปหน้า</button></span></div>
+<button id="work" hidden></button>
 <div id="list"></div>
 <div id="grid"></div>
 <p id="empty"></p>
@@ -98,7 +102,7 @@ dialog::backdrop{background:#0007}
 <script>
 const $=id=>document.getElementById(id), video=document.querySelector('video');
 const BIN='\u0000bin', VID='\u0000vid', MAXSEC=30, MAXSHARE=45e6, DAY=864e5; // ถังพัก: เก็บ 24 ชม.
-let db, all=[], trash=[], names=[], who=null, photos=[], picked=new Set(), stream, taken=0, urls=[], people=[], auto=false, session=0;
+let db, all=[], trash=[], names=[], who=null, photos=[], picked=new Set(), stream, taken=0, urls=[], people=[], auto=false;
 // กล่องข้อความของแอปเอง
 function ask(text,{input=false,cancel=false}={}){
   return new Promise(done=>{
@@ -216,7 +220,7 @@ $('player').onclose=()=>{const v=$('player').querySelector('video');v.pause();UR
 async function openCam(a){
   const vid=who===VID;
   if(vid&&!window.MediaRecorder)return alert('เบราว์เซอร์นี้ถ่ายวิดีโอไม่ได้ ลองเปิดใน Chrome');
-  auto=a;session++;$('msg').textContent=vid?'กดค้างเพื่ออัด ปล่อยเพื่อหยุด':(a?'ให้เห็นหน้าชัด ๆ':'หมวด: '+who)+' · กดค้าง = วิดีโอ';
+  auto=a;$('msg').textContent=vid?'กดค้างเพื่ออัด ปล่อยเพื่อหยุด':(a?'กดถ่ายต่อเนื่องได้เลย':'หมวด: '+who)+' · กดค้าง = วิดีโอ';
   try{
     const v={facingMode:'environment',width:{ideal:vid?1280:1920},height:{ideal:vid?720:1080}},cam=audio=>navigator.mediaDevices.getUserMedia({video:v,audio});
     try{stream=await cam(true)}catch(e){stream=await cam(false)} // ไม่ให้ไมค์ก็ยังถ่ายได้ แต่ไม่มีเสียง
@@ -226,8 +230,8 @@ async function openCam(a){
 }
 $('open').onclick=()=>openCam(false);
 function stop(){clearTimeout(hold);hold=null;stopRec();stream?.getTracks().forEach(t=>t.stop());stream=null;$('cam').classList.remove('show')}
-$('close').onclick=()=>{stop();load()};
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream){stop();load()}});
+$('close').onclick=async()=>{stop();await load();setTimeout(async()=>{await load();sortAll()},400)};
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(stream){stop();load()}}else if(db)load().then(sortAll)});
 function snap(){
   if(!video.videoWidth)return;
   if(who===VID)return $('msg').textContent='กดค้างไว้เพื่ออัดวิดีโอ';
@@ -250,22 +254,13 @@ $('file').onchange=async()=>{
 function save(src,w,h){
   const c=document.createElement('canvas'),k=Math.min(1,1920/Math.max(w,h));c.width=w*k;c.height=h*k;
   c.getContext('2d').drawImage(src,0,0,c.width,c.height);
-  const byFace=auto,to=auto?'':who,ses=session;
-  const extra=byFace&&src===video?(async()=>{
-    const out=[];
-    for(let i=0;i<2;i++){
-      await new Promise(ok=>setTimeout(ok,180));if(!stream)break;
-      const e=mk(c.width,c.height);e.getContext('2d').drawImage(video,0,0,e.width,e.height);out.push(e);
-    }
-    return out;
-  })():[];
+  const byFace=auto,to=auto?'':who;
+  if(src===video){video.classList.remove('flash');void video.offsetWidth;video.classList.add('flash');navigator.vibrate?.(40)}
   c.toBlob(async blob=>{
-    let id;
-    try{id=await req(store('readwrite').add({blob,who:to,time:Date.now()}))}
+    try{await req(store('readwrite').add({blob,who:to,time:Date.now(),...(byFace&&{todo:true})}))}
     catch(e){return alert('บันทึกรูปไม่สำเร็จ พื้นที่อาจเต็ม')}
-    taken++;count();navigator.vibrate?.(40);
-    if(byFace){$('msg').textContent='ถือนิ่ง ๆ กำลังดูหน้า…';const frames=[c,...await extra];queue=queue.then(()=>sort(id,frames,ses))}
-    if(!stream)load();
+    taken++;count();
+    if(!stream){await load();sortAll()}
   },'image/jpeg',.88);
 }
 // Chrome แชร์ได้รอบละ 10 ไฟล์ รวมไม่เกินราว 50 MB
@@ -311,7 +306,7 @@ $('add').onclick=async()=>{
 // ---- จำหน้า: คำนวณในเครื่องทั้งหมด โหลดแค่ตัวโปรแกรมจากเน็ต ไม่ส่งรูปออก ----
 const LIB='https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/';
 const LIMIT=.5, GAP=.06; // LIMIT ยิ่งน้อยยิ่งเข้มงวด, GAP = ต้องเหมือนกว่าคนที่สองเท่าไร
-let queue=Promise.resolve(), ready;
+let ready;
 function loadAI(){
   return ready??=(async()=>{
     await new Promise((ok,no)=>{
@@ -370,24 +365,30 @@ function match(v,list){
   return r[0]&&r[0].d<LIMIT&&(!r[1]||r[1].d-r[0].d>GAP)?r[0].name:null;
 }
 // อ่านหลายเฟรมแล้วเฉลี่ย ลดผลจากภาพเบลอหรือกะพริบตา
-async function readBurst(frames){
-  const first=await readFace(frames[0]);
-  if(first.why)return frames.length>1&&first.why==='ไม่เห็นหน้า'?readBurst(frames.slice(1)):first;
-  const all=[first.v];
-  for(const c of frames.slice(1)){const n=await readFace(c,first.at);if(n.v&&faceapi.euclideanDistance(n.v,first.v)<.5)all.push(n.v)}
-  return{v:first.v.map((_,i)=>all.reduce((t,v)=>t+v[i],0)/all.length)};
-}
-async function sort(id,frames,ses){
-  let name=null,why='ไม่มั่นใจว่าเป็นใคร',v=null;
+// ---- แยกรูปทีหลัง: ตอนถ่ายแค่เก็บ (todo) พอปิดกล้องค่อยไล่ดูหน้าทีละรูป ปิดแอปกลางคันก็ทำต่อรอบหน้า ----
+let working=false;
+const work=t=>{$('work').textContent=t;$('work').hidden=!t};
+async function sortAll(){
+  if(working||stream)return;
+  const list=()=>all.filter(p=>p.todo&&p.who==='');
+  if(!list().length)return;
+  working=true;let ok=0,unsure=0,failed=false;
   try{
+    work(`กำลังแยกรูป 0/${list().length}`);
     await loadAI();
-    const f=await readBurst(frames);
-    if(f.why)why=f.why;else{v=f.v;name=match(v,people)}
-    await change([id],p=>{if(v)p.face=v;if(name&&p.who===''){p.who=name;p.guess=true}});
-  }catch(e){name=null;why='ระบบจำหน้าใช้ไม่ได้ เช็กเน็ต'}
-  if(ses===session)$('msg').textContent=name?'✓ ใส่หมวด: '+name:why+' → รอเลือกชื่อ';
-  if(!stream){load();alert(name?'ใส่หมวด: '+name:why+' → รอเลือกชื่อ')}
+    for(let p;!stream&&(p=list()[0]);){
+      work(`กำลังแยกรูป ${ok+unsure+1}/${ok+unsure+list().length}`);
+      await new Promise(done=>setTimeout(done,30)); // ให้หน้าจอขยับได้ระหว่างรูป
+      const c=await toCanvas(p.blob).catch(()=>null),f=c?await readFace(c):{},name=f.v?match(f.v,people):null;
+      await change([p.id],q=>{delete q.todo;if(q.who!=='')return;if(f.v)q.face=f.v;if(name){q.who=name;q.guess=true}});
+      name?ok++:unsure++;
+      if(!stream)await load();
+    }
+  }catch(e){failed=true}
+  working=false;
+  work(failed?'แยกรูปไม่สำเร็จ เช็กเน็ต แล้วแตะตรงนี้เพื่อลองใหม่':stream?'':`✓ แยกแล้ว ${ok} รูป`+(unsure?` · อีก ${unsure} รูปอยู่ที่ "รอเลือกชื่อ"`:''));
 }
+$('work').onclick=()=>working?0:all.some(p=>p.todo&&p.who==='')?sortAll():work('');
 // นายย้ายรูปให้ถูกคน = แอปได้เรียนเพิ่ม (เฉพาะคนที่กดยินยอมให้จำหน้าไว้แล้ว)
 const keep=l=>l.length>30?[...l.slice(0,10),...l.slice(-20)]:l;
 async function addFaces(name,list){
@@ -400,7 +401,7 @@ async function change(ids,fn){
 }
 $('auto').onclick=()=>{
   if(!people.some(p=>p.faces?.length))return alert('ยังไม่ได้จำหน้าใครเลย กดชื่อคนไข้ แล้วกด "+ ใส่รูปหน้า" เลือกรูปหน้าชัด ๆ 5-8 รูป หลายมุม');
-  loadAI().catch(()=>{});openCam(true);
+  openCam(true);
 };
 $('learn').onclick=()=>learn(photos.filter(p=>picked.has(p.id)).map(p=>p.blob));
 $('teach').onclick=()=>$('gallery').click();
@@ -440,7 +441,7 @@ $('move').onclick=async()=>{
     const b=document.createElement('button');b.textContent=n;
     b.onclick=async()=>{
       $('dlg').close();const learned=[];
-      await change([...picked],p=>{p.who=n;delete p.guess;if(p.face){learned.push(p.face);delete p.face}});
+      await change([...picked],p=>{p.who=n;delete p.guess;delete p.todo;if(p.face){learned.push(p.face);delete p.face}});
       if(people.find(p=>p.name===n)?.faces?.length)await addFaces(n,learned);
       picked.clear();load()};
     return b;
@@ -452,7 +453,7 @@ const o=indexedDB.open('patient-cam',1);
 o.onupgradeneeded=()=>{o.result.createObjectStore('photos',{keyPath:'id',autoIncrement:true});o.result.createObjectStore('people',{keyPath:'name'})};
 o.onerror=()=>alert('เปิดที่เก็บรูปไม่ได้ ลองเปิดใน Chrome แบบปกติ ไม่ใช่โหมดไม่ระบุตัวตน');
 const hide=()=>$('splash').classList.add('off');setTimeout(hide,1800);$('splash').onclick=hide;
-o.onsuccess=()=>{db=o.result;navigator.storage?.persist?.();load()};
+o.onsuccess=()=>{db=o.result;navigator.storage?.persist?.();load().then(sortAll)};
 </script>
 </body>
 </html>
