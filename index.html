@@ -144,6 +144,7 @@ function render(){
     }
     if(p.sent){const t=document.createElement('small');t.className='sent';t.textContent='ส่งแล้ว';d.append(t)}
     if(who===BIN){const t=document.createElement('small');t.textContent=p.video?'วิดีโอ':p.who||'รอเลือกชื่อ';d.append(t)}
+    else if(who===''&&p.why){const t=document.createElement('small');t.textContent=p.why;d.append(t)}
     else if(p.guess){const t=document.createElement('small');t.textContent='แอปเดา';d.append(t)}
     d.onclick=()=>{picked.has(p.id)?picked.delete(p.id):picked.add(p.id);d.classList.toggle('on');labels()};
     return d;
@@ -349,7 +350,7 @@ async function readFace(src,fixed){
   }
   if(!best)return{why:'ไม่เห็นหน้า'};
   const {fs,deg,opt,img}=best;
-  if(fs[1]&&fs[1].detection.score>.5&&area(fs[1])>area(fs[0])*.4)return{why:'มีหลายหน้าในรูป'};
+  if(fs[1]&&fs[1].detection.score>.5&&area(fs[1])>area(fs[0])*.4)return{why:'มีหลายหน้า'};
   // หมุนให้ตาอยู่แนวนอน แล้วอ่านซ้ำ
   const L=fs[0].landmarks,mid=p=>({x:p.reduce((a,b)=>a+b.x,0)/p.length,y:p.reduce((a,b)=>a+b.y,0)/p.length}),l=mid(L.getLeftEye()),r=mid(L.getRightEye()),roll=Math.atan2(r.y-l.y,r.x-l.x)*180/Math.PI;
   let c=best.c,lm=L;
@@ -361,17 +362,43 @@ async function readFace(src,fixed){
 }
 // เทียบกับรูปที่เหมือนสุด 2 รูปของแต่ละคน
 function match(v,list){
-  const r=list.filter(p=>p.faces?.length).map(p=>{const d=p.faces.map(f=>faceapi.euclideanDistance(f,v)).sort((a,b)=>a-b).slice(0,2);return{name:p.name,d:d.reduce((a,b)=>a+b)/d.length}}).sort((a,b)=>a.d-b.d);
+  const r=list.filter(p=>p.faces?.length).map(p=>{const d=p.faces.map(f=>far(f,v)).sort((a,b)=>a-b).slice(0,2);return{name:p.name,d:d.reduce((a,b)=>a+b)/d.length}}).sort((a,b)=>a.d-b.d);
   return r[0]&&r[0].d<LIMIT&&(!r[1]||r[1].d-r[0].d>GAP)?r[0].name:null;
 }
 // อ่านหลายเฟรมแล้วเฉลี่ย ลดผลจากภาพเบลอหรือกะพริบตา
 // ---- แยกรูปทีหลัง: ตอนถ่ายแค่เก็บ (todo) พอปิดกล้องค่อยไล่ดูหน้าทีละรูป ปิดแอปกลางคันก็ทำต่อรอบหน้า ----
 let working=false;
+const far=(a,b)=>Math.sqrt(a.reduce((t,x,i)=>t+(x-b[i])**2,0));
+function thumb(c){ // ภาพย่อ 16x16 ขาวดำ ไว้เทียบว่าเป็นฉากเดียวกัน
+  const t=mk(16,16),x=t.getContext('2d');x.drawImage(c,0,0,16,16);
+  const d=x.getImageData(0,0,16,16).data,g=[];for(let i=0;i<d.length;i+=4)g.push(Math.round((d[i]+d[i+1]+d[i+2])/3));
+  const m=g.reduce((a,b)=>a+b)/256;return g.map(v=>Math.round(v-m));
+}
+// รูปที่ไม่ผ่าน ลองเทียบกับรูปที่ถ่ายติดกันซึ่งมั่นใจแล้ว ต้องชี้ไปคนเดียวกันทั้งหมด
+function neighbour(p){
+  const near=all.filter(q=>q.who&&q.guess&&!q.near&&(
+    p.face?q.face&&Math.abs(q.time-p.time)<12e4&&far(p.face,q.face)<.3
+    :p.why==='ไม่เห็นหน้า'&&p.thumb&&q.thumb&&Math.abs(q.time-p.time)<8e3&&p.thumb.reduce((t,v,i)=>t+Math.abs(v-q.thumb[i]),0)/256<9));
+  const who=new Set(near.map(q=>q.who));return who.size===1?[...who][0]:null;
+}
+async function rematch(){
+  let n=0;
+  for(const p of all.filter(p=>p.who===''&&!p.todo&&!p.video)){
+    const own=p.face&&match(p.face,people),name=own||neighbour(p);
+    if(name){n++;await change([p.id],q=>{q.who=name;q.guess=true;delete q.why;if(!own)q.near=true})}
+  }
+  if(n)await load();
+  return n;
+}
 const work=t=>{$('work').textContent=t;$('work').hidden=!t};
 async function sortAll(){
   if(working||stream)return;
   const list=()=>all.filter(p=>p.todo&&p.who==='');
-  if(!list().length)return;
+  if(people.some(p=>p.faces?.length)){ // รูปค้างจากรุ่นก่อนที่ยังไม่รู้เหตุผล ให้ดูใหม่
+    const old=all.filter(p=>p.who===''&&!p.video&&!p.todo&&!p.why&&!p.face).map(p=>p.id);
+    if(old.length){await change(old,p=>{p.todo=true});await load()}
+  }
+  if(!list().length){await rematch();return}
   working=true;let ok=0,unsure=0,failed=false;
   try{
     work(`กำลังแยกรูป 0/${list().length}`);
@@ -380,10 +407,11 @@ async function sortAll(){
       work(`กำลังแยกรูป ${ok+unsure+1}/${ok+unsure+list().length}`);
       await new Promise(done=>setTimeout(done,30)); // ให้หน้าจอขยับได้ระหว่างรูป
       const c=await toCanvas(p.blob).catch(()=>null),f=c?await readFace(c):{},name=f.v?match(f.v,people):null;
-      await change([p.id],q=>{delete q.todo;if(q.who!=='')return;if(f.v)q.face=f.v;if(name){q.who=name;q.guess=true}});
+      await change([p.id],q=>{delete q.todo;q.thumb=c&&thumb(c);if(q.who!=='')return;if(f.v)q.face=f.v;if(name){q.who=name;q.guess=true}else q.why=f.why||(f.v?'ไม่มั่นใจ':'เปิดรูปไม่ได้')});
       name?ok++:unsure++;
       if(!stream)await load();
     }
+    const more=await rematch();ok+=more;unsure=Math.max(0,unsure-more);
   }catch(e){failed=true}
   working=false;
   work(failed?'แยกรูปไม่สำเร็จ เช็กเน็ต แล้วแตะตรงนี้เพื่อลองใหม่':stream?'':`✓ แยกแล้ว ${ok} รูป`+(unsure?` · อีก ${unsure} รูปอยู่ที่ "รอเลือกชื่อ"`:''));
@@ -425,7 +453,7 @@ async function learn(blobs){
     picked.clear();
     alert(`จำได้ ${got.length} รูป`+(got.length&&got.length<4?'\nใส่เพิ่มให้ครบ 5-8 รูป หลายมุม จะแม่นขึ้น':'')+(bad?` ใช้ไม่ได้ ${bad} รูป (ไม่เห็นหน้าหรือมีหลายหน้า)`:''));
   }catch(e){alert('จำหน้าไม่สำเร็จ เช็กเน็ตแล้วลองใหม่')}
-  $('teach').disabled=false;load();
+  $('teach').disabled=false;await load();const more=await rematch();if(more)work(`✓ แยกเพิ่มได้อีก ${more} รูป`);
 }
 $('forget').onclick=async()=>{
   if(!await confirm(`ลบข้อมูลใบหน้าของ "${who}"? รูปไม่ถูกลบ`))return;
@@ -434,16 +462,16 @@ $('forget').onclick=async()=>{
 };
 $('move').onclick=async()=>{
   if(who===BIN){
-    await change([...picked],p=>{delete p.trash;if(!p.video&&!names.includes(p.who)){p.who='';delete p.guess}});
+    await change([...picked],p=>{delete p.trash;if(!p.video&&!names.includes(p.who)){p.who='';delete p.guess;delete p.near}});
     picked.clear();return load();
   }
   $('names').replaceChildren(...names.filter(n=>n!==who).map(n=>{
     const b=document.createElement('button');b.textContent=n;
     b.onclick=async()=>{
       $('dlg').close();const learned=[];
-      await change([...picked],p=>{p.who=n;delete p.guess;delete p.todo;if(p.face){learned.push(p.face);delete p.face}});
+      await change([...picked],p=>{p.who=n;delete p.guess;delete p.todo;delete p.why;delete p.near;if(p.face){learned.push(p.face);delete p.face}});
       if(people.find(p=>p.name===n)?.faces?.length)await addFaces(n,learned);
-      picked.clear();load()};
+      picked.clear();await load();const more=await rematch();if(more)work(`✓ แยกเพิ่มได้อีก ${more} รูป`)};
     return b;
   }));
   $('dlg').showModal();
